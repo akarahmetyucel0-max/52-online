@@ -1,0 +1,138 @@
+
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>52 Online</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#10543b;color:#fff;font-family:Arial;text-align:center}
+header{padding:20px;background:#083b2a;font-size:25px;font-weight:bold}
+main{max-width:650px;margin:auto;padding:12px}
+.panel{background:#176447;border-radius:14px;padding:15px;margin:12px 0}
+input,button{padding:13px;border:0;border-radius:9px;font-size:16px;margin:5px}
+input{width:90%;max-width:300px}
+button{background:#f2d78d;color:#173c2b;font-weight:bold}
+.cards{display:flex;flex-wrap:wrap;justify-content:center;gap:7px}
+.card{width:58px;height:82px;border-radius:9px;background:white;color:#111;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:bold;border:2px solid #ddd}
+.red{color:#c21d32}
+#game{display:none}
+</style>
+</head>
+<body>
+<header>♠ 52 ONLINE ♥</header>
+<main>
+<section id="menu" class="panel">
+<h2>Hoş geldin</h2>
+<input id="name" placeholder="Oyuncu adın" maxlength="16">
+<br><button onclick="createRoom()">Yeni Oda Oluştur</button>
+<hr>
+<input id="roomCode" placeholder="Oda kodu">
+<br><button onclick="joinRoom()">Odaya Katıl</button>
+<p id="message"></p>
+</section>
+<section id="game">
+<div class="panel">
+<h3 id="roomTitle"></h3>
+<p id="players"></p><p id="turn"></p><p id="score"></p>
+</div>
+<div class="panel">
+<h3>Masa</h3><div id="table" class="cards"></div>
+<p id="deckInfo"></p>
+</div>
+<div class="panel">
+<h3>Senin elin</h3><div id="hand" class="cards"></div>
+<p id="status"></p>
+</div>
+<div class="panel">
+<h3>Not defteri</h3><p id="notebook"></p>
+<button onclick="leaveRoom()">Odadan ayrıl</button>
+</div>
+</section>
+</main>
+<script type="module">
+import{initializeApp}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import{getAuth,signInAnonymously}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import{getFirestore,doc,setDoc,onSnapshot,runTransaction,serverTimestamp}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const firebaseConfig={
+apiKey:"AIzaSyA4FkFR6M637JE7d9CP0LMLeft8BNxTYFg",
+authDomain:"kart-3269c.firebaseapp.com",
+projectId:"kart-3269c",
+storageBucket:"kart-3269c.firebasestorage.app",
+messagingSenderId:"1072674156038",
+appId:"1:1072674156038:web:8b925460b3a0f70e179d87"
+};
+const app=initializeApp(firebaseConfig),auth=getAuth(app),db=getFirestore(app);
+let user=null,roomId=null,playerIndex=-1,stop=null,busy=false;
+const $=id=>document.getElementById(id);
+const suits=["♠","♥","♦","♣"],ranks=["A","2","3","4","5","6","7","8","9","10","J","Q","K"];
+async function login(){if(!user)user=(await signInAnonymously(auth)).user;return user}
+function deck(){let a=[];for(let s of suits)for(let r of ranks)a.push({s,r});return a.sort(()=>Math.random()-.5)}
+function newGame(name){let d=deck();return{players:[{uid:user.uid,name}],hands:[d.splice(0,4),[]],table:d.splice(0,4),deck:d,scores:[0,0],target:251,turn:0,lastTaker:null,started:false,message:"Rakip bekleniyor."}}
+function say(t){$("message").textContent=t}
+async function createRoom(){
+try{await login();let name=$("name").value.trim();if(!name)return say("Adını yaz.");
+let id=Math.random().toString(36).slice(2,8).toUpperCase();
+await setDoc(doc(db,"rooms",id),{state:newGame(name),createdAt:serverTimestamp()});
+roomId=id;playerIndex=0;watch();say("Oda kodun: "+id);
+}catch(e){say(e.message)}
+}
+async function joinRoom(){
+try{await login();let name=$("name").value.trim(),id=$("roomCode").value.trim().toUpperCase();
+if(!name||!id)return say("Adını ve oda kodunu yaz.");
+await runTransaction(db,async tx=>{
+let ref=doc(db,"rooms",id),snap=await tx.get(ref);if(!snap.exists())throw Error("Oda bulunamadı.");
+let g=snap.data().state;if(g.players.length>=2)throw Error("Oda dolu.");
+g.players.push({uid:user.uid,name});g.hands[1]=g.deck.splice(0,4);g.started=true;g.message="Oyun başladı.";tx.update(ref,{state:g});
+});
+roomId=id;playerIndex=1;watch();
+}catch(e){say(e.message)}
+}
+function watch(){
+if(stop)stop();$("menu").style.display="none";$("game").style.display="block";$("roomTitle").textContent="Oda: "+roomId;
+stop=onSnapshot(doc(db,"rooms",roomId),s=>{if(!s.exists())return;let g=s.data().state;playerIndex=g.players.findIndex(p=>p.uid===user.uid);if(playerIndex>=0)render(g)});
+}
+function el(c,click){
+let d=document.createElement("div");d.className="card "+(["♥","♦"].includes(c.s)?"red":"");d.textContent=c.r+c.s;
+if(click)d.onclick=click;return d;
+}
+function render(g){
+$("players").textContent=g.players.map(p=>p.name).join(" — ");
+$("turn").textContent=!g.started?"Rakip bekleniyor":g.turn===playerIndex?"Sıra sende":"Rakibin sırası";
+$("score").textContent=`${g.players[0].name}: ${g.scores[0]} | ${g.players[1]?.name||"Rakip"}: ${g.scores[1]} | Hedef: ${g.target}`;
+$("deckInfo").textContent="Deste: "+g.deck.length;
+$("status").textContent=g.message;
+$("notebook").textContent=$("score").textContent;
+$("table").replaceChildren(...g.table.map(c=>el(c)));
+$("hand").replaceChildren(...g.hands[playerIndex].map((c,i)=>el(c,()=>play(i))));
+}
+function points(a){return a.reduce((n,c)=>n+(c.r==="A"?1:0)+(c.r==="J"?1:0)+(c.r==="10"&&c.s==="♦"?3:0)+(c.r==="2"&&c.s==="♣"?2:0),0)}
+async function play(i){
+if(busy)return;busy=true;
+try{await runTransaction(db,async tx=>{
+let ref=doc(db,"rooms",roomId),s=await tx.get(ref),g=s.data().state;
+if(!g.started||g.turn!==playerIndex)throw Error("Sıra sende değil.");
+let c=g.hands[playerIndex].splice(i,1)[0],taken=[];
+if(c.r==="J")taken=g.table.splice(0);
+else{let x=g.table.findIndex(t=>t.r===c.r);if(x>=0)taken=g.table.splice(x,1)}
+if(taken.length){let basra=g.table.length===0&&taken.length===1;taken.push(c);g.scores[playerIndex]+=points(taken);if(basra)g.scores[playerIndex]+=10;g.lastTaker=playerIndex;g.message=basra?"Basra! +10":"Kartları aldın."}
+else{g.table.push(c);g.message="Kart yere bırakıldı."}
+if(g.hands[0].length===0&&g.hands[1].length===0){
+if(g.deck.length){g.hands[0]=g.deck.splice(0,4);g.hands[1]=g.deck.splice(0,4)}
+else{
+if(g.lastTaker!==null)g.scores[g.lastTaker]+=0;
+if(g.scores[0]>=g.target&&g.scores[1]>=g.target){g.target+=50;g.message="Yeni hedef: "+g.target}
+else if(g.scores[0]>=g.target||g.scores[1]>=g.target)g.message="Oyun bitti!";
+}
+}
+g.turn=1-g.turn;tx.update(ref,{state:g});
+})}catch(e){alert(e.message)}finally{busy=false}
+}
+function leaveRoom(){if(stop)stop();stop=null;roomId=null;$("game").style.display="none";$("menu").style.display="block"}
+window.createRoom=createRoom;window.joinRoom=joinRoom;window.leaveRoom=leaveRoom;
+try{await login()}catch(e){say("Giriş hatası: "+e.message)}
+</script>
+</body>
+</html>
