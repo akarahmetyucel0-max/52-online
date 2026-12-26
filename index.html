@@ -7,13 +7,14 @@
 <title>52 Online</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#10543b;color:#fff;font-family:Arial;text-align:center}
+body{margin:0;background:#10543b;color:white;font-family:Arial;text-align:center}
 header{padding:20px;background:#083b2a;font-size:25px;font-weight:bold}
 main{max-width:650px;margin:auto;padding:12px}
 .panel{background:#176447;border-radius:14px;padding:15px;margin:12px 0}
 input,button{padding:13px;border:0;border-radius:9px;font-size:16px;margin:5px}
 input{width:90%;max-width:300px}
 button{background:#f2d78d;color:#173c2b;font-weight:bold}
+button:disabled{opacity:.5}
 .cards{display:flex;flex-wrap:wrap;justify-content:center;gap:7px}
 .card{width:58px;height:82px;border-radius:9px;background:white;color:#111;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:bold;border:2px solid #ddd}
 .red{color:#c21d32}
@@ -26,10 +27,10 @@ button{background:#f2d78d;color:#173c2b;font-weight:bold}
 <section id="menu" class="panel">
 <h2>Hoş geldin</h2>
 <input id="name" placeholder="Oyuncu adın" maxlength="16">
-<br><button onclick="createRoom()">Yeni Oda Oluştur</button>
+<br><button id="createBtn">Yeni Oda Oluştur</button>
 <hr>
 <input id="roomCode" placeholder="Oda kodu">
-<br><button onclick="joinRoom()">Odaya Katıl</button>
+<br><button id="joinBtn">Odaya Katıl</button>
 <p id="message"></p>
 </section>
 
@@ -53,7 +54,7 @@ button{background:#f2d78d;color:#173c2b;font-weight:bold}
 <div class="panel">
 <h3>Not defteri</h3>
 <p id="notebook"></p>
-<button onclick="leaveRoom()">Odadan ayrıl</button>
+<button id="leaveBtn">Odadan ayrıl</button>
 </div>
 </section>
 </main>
@@ -88,7 +89,9 @@ return user;
 
 function deck(){
 let a=[];
-for(let s of suits)for(let r of ranks)a.push({s,r});
+for(let s of suits){
+for(let r of ranks)a.push({s,r});
+}
 return a.sort(()=>Math.random()-.5);
 }
 
@@ -96,23 +99,26 @@ function newGame(name){
 let d=deck();
 return{
 players:[{uid:user.uid,name}],
-hands:{
-p0:d.splice(0,4),
-p1:[]
-},
+hands:{p0:d.splice(0,4),p1:[]},
 table:d.splice(0,4),
 deck:d,
 scores:[0,0],
+captured:[[],[]],
 target:251,
 turn:0,
 lastTaker:null,
 started:false,
+finished:false,
 message:"Rakip bekleniyor."
 };
 }
 
 function say(t){
 $("message").textContent=t;
+}
+
+function cleanRoomCode(value){
+return value.trim().toUpperCase().replace(/\\/g,"/").split("/").filter(Boolean).pop()||"";
 }
 
 async function createRoom(){
@@ -123,8 +129,10 @@ if(!name)return say("Adını yaz.");
 
 let id=Math.random().toString(36).slice(2,8).toUpperCase();
 
+let state=newGame(name);
+
 await setDoc(doc(db,"rooms",id),{
-state:newGame(name),
+state:state,
 createdAt:serverTimestamp()
 });
 
@@ -132,18 +140,16 @@ roomId=id;
 playerIndex=0;
 watch();
 say("Oda kodun: "+id);
-
 }catch(e){
-say(e.message);
+say("Hata: "+e.message);
 }
 }
 
 async function joinRoom(){
 try{
 await login();
-
 let name=$("name").value.trim();
-let id=$("roomCode").value.trim().toUpperCase();
+let id=cleanRoomCode($("roomCode").value);
 
 if(!name||!id)return say("Adını ve oda kodunu yaz.");
 
@@ -156,6 +162,7 @@ if(!snap.exists())throw Error("Oda bulunamadı.");
 let g=snap.data().state;
 
 if(g.players.length>=2)throw Error("Oda dolu.");
+if(g.started)throw Error("Oyun zaten başlamış.");
 
 g.players.push({uid:user.uid,name});
 g.hands.p1=g.deck.splice(0,4);
@@ -170,7 +177,7 @@ playerIndex=1;
 watch();
 
 }catch(e){
-say(e.message);
+say("Hata: "+e.message);
 }
 }
 
@@ -183,11 +190,11 @@ $("roomTitle").textContent="Oda: "+roomId;
 
 stop=onSnapshot(doc(db,"rooms",roomId),s=>{
 if(!s.exists())return;
-
 let g=s.data().state;
 playerIndex=g.players.findIndex(p=>p.uid===user.uid);
-
 if(playerIndex>=0)render(g);
+},e=>{
+$("status").textContent="Bağlantı hatası: "+e.message;
 });
 }
 
@@ -204,9 +211,8 @@ $("players").textContent=g.players.map(p=>p.name).join(" — ");
 
 $("turn").textContent=!g.started
 ?"Rakip bekleniyor"
-:g.turn===playerIndex
-?"Sıra sende"
-:"Rakibin sırası";
+:g.finished?"Oyun tamamlandı"
+:g.turn===playerIndex?"Sıra sende":"Rakibin sırası";
 
 $("score").textContent=
 `${g.players[0].name}: ${g.scores[0]} | ${g.players[1]?.name||"Rakip"}: ${g.scores[1]} | Hedef: ${g.target}`;
@@ -237,13 +243,17 @@ try{
 await runTransaction(db,async tx=>{
 let ref=doc(db,"rooms",roomId);
 let s=await tx.get(ref);
+if(!s.exists())throw Error("Oda bulunamadı.");
+
 let g=s.data().state;
 
-if(!g.started||g.turn!==playerIndex)
-throw Error("Sıra sende değil.");
+if(!g.started||g.finished||g.turn!==playerIndex)
+throw Error("Şu anda sıra sende değil.");
 
 let hand=g.hands[playerIndex===0?"p0":"p1"];
 let c=hand.splice(i,1)[0];
+if(!c)throw Error("Kart bulunamadı.");
+
 let taken=[];
 
 if(c.r==="J"){
@@ -256,6 +266,7 @@ if(x>=0)taken=g.table.splice(x,1);
 if(taken.length){
 let basra=g.table.length===0&&taken.length===1;
 taken.push(c);
+g.captured[playerIndex].push(...taken);
 g.scores[playerIndex]+=points(taken);
 
 if(basra)g.scores[playerIndex]+=10;
@@ -272,16 +283,31 @@ if(g.deck.length){
 g.hands.p0=g.deck.splice(0,4);
 g.hands.p1=g.deck.splice(0,4);
 }else{
+if(g.lastTaker!==null&&g.table.length){
+g.captured[g.lastTaker].push(...g.table);
+g.table=[];
+}
+
+let a=g.captured[0].length;
+let b=g.captured[1].length;
+
+if(a>b)g.scores[0]+=13;
+if(b>a)g.scores[1]+=13;
+
 if(g.scores[0]>=g.target&&g.scores[1]>=g.target){
 g.target+=50;
-g.message="Yeni hedef: "+g.target;
+g.message="İki oyuncu da hedefe ulaştı. Yeni hedef: "+g.target;
 }else if(g.scores[0]>=g.target||g.scores[1]>=g.target){
-g.message="Oyun bitti!";
+g.finished=true;
+g.message="Oyun bitti! Kazanan: "+(g.scores[0]>g.scores[1]?g.players[0].name:g.players[1].name);
+}else{
+g.finished=true;
+g.message="Deste bitti. Oyun sona erdi.";
 }
 }
 }
 
-g.turn=1-g.turn;
+if(!g.finished)g.turn=1-g.turn;
 tx.update(ref,{state:g});
 });
 
@@ -296,13 +322,14 @@ function leaveRoom(){
 if(stop)stop();
 stop=null;
 roomId=null;
+playerIndex=-1;
 $("game").style.display="none";
 $("menu").style.display="block";
 }
 
-window.createRoom=createRoom;
-window.joinRoom=joinRoom;
-window.leaveRoom=leaveRoom;
+$("createBtn").addEventListener("click",createRoom);
+$("joinBtn").addEventListener("click",joinRoom);
+$("leaveBtn").addEventListener("click",leaveRoom);
 
 try{
 await login();
